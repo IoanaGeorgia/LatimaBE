@@ -7,7 +7,7 @@ const poemRouter = express.Router();
 
 poemRouter.get("/poems", getAllPoems);
 poemRouter.post("/addPoem", requireAuth, addPoem);
-poemRouter.patch("/editPoem", requireAuth, editPoem);
+poemRouter.patch("/editPoem/:id", requireAuth, editPoem);
 poemRouter.post("/addToFavourites", requireAuth, addToFavourites)
 poemRouter.get("/favouritePoems", requireAuth, favouritePoems)
 poemRouter.delete("/deletePoem/:id", requireAuth, deletePoem)

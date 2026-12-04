@@ -82,12 +82,20 @@ export const editPoem = async (req, res) => {
       });
     }
 
-    const { title, text, categories, main_category, tags, _id } = req.body;
+    const poemId = req.params.id || req.body._id;
+    const { title, text, categories, main_category, tags } = req.body;
 
-    if (!_id) {
+    if (!poemId) {
       return res.status(400).json({
         message: "fail",
         error: "Id is required"
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(poemId)) {
+      return res.status(400).json({
+        message: "fail",
+        error: "Invalid poem id"
       });
     }
 
@@ -98,7 +106,7 @@ export const editPoem = async (req, res) => {
       });
     }
 
-    const poemToEdit = await Poem.findById(_id);
+    const poemToEdit = await Poem.findById(poemId);
 
     if (!poemToEdit) {
       return res.status(404).json({ error: "Id doesn't match any poem in the database" });
