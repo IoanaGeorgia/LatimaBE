@@ -1,22 +1,53 @@
-
-import jwt from "jsonwebtoken";
-const JWT_SECRET = process.env.JWT_SECRET || 'latima_default_fallback_secret_key_123';
+import mongoose from "mongoose";
 import Poem from "../models/Poem.js";
-import Category from "../models/Category.js";
 import User from "../models/User.js";
+
+function escapeRegex(str = "") {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 export const getAllPoems = async (req, res) => {
   try {
-    const poems = await Poem.find();
-    res.json({ message: "success", data: poems });
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 12, 1), 50);
+    const skip = (page - 1) * limit;
+
+    const filter = {};
+    if (req.query.authorId) {
+      filter.authorId = req.query.authorId;
+    }
+
+    const [poems, total] = await Promise.all([
+      Poem.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Poem.countDocuments(filter)
+    ]);
+
+    return res.json({
+      message: "success",
+      data: poems,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasMore: skip + poems.length < total
+      }
+    });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 };
 
 export const addPoem = async (req, res) => {
   try {
-    const { title, text, categories, main_category, tags, author } = req.body;
+    if (!req.user) {
+      return res.status(401).json({
+        message: "fail",
+        error: "Unauthorized"
+      });
+    }
+
+    const { title, text, categories, main_category, tags } = req.body;
 
     if (!title || !text) {
       return res.status(400).json({
@@ -26,24 +57,31 @@ export const addPoem = async (req, res) => {
     }
 
     const newPoem = new Poem({
-      title: title.trim(),
+      title: String(title).trim(),
       text,
-      categories: categories || [],
+      categories: Array.isArray(categories) ? categories : [],
       main_category: main_category || '',
-      tags: tags || [],
-      author: author || 'default'
+      tags: Array.isArray(tags) ? tags : [],
+      authorId: req.user._id,
+      author: req.user.username || 'Anonymous'
     });
 
     const savedPoem = await newPoem.save();
-    res.status(201).json({ message: "success", data: savedPoem });
+    return res.status(201).json({ message: "success", data: savedPoem });
   } catch (err) {
-    res.status(400).json({ message: "fail", error: err.message });
+    return res.status(400).json({ message: "fail", error: err.message });
   }
 };
 
-
 export const editPoem = async (req, res) => {
   try {
+    if (!req.user) {
+      return res.status(401).json({
+        message: "fail",
+        error: "Unauthorized"
+      });
+    }
+
     const { title, text, categories, main_category, tags, _id } = req.body;
 
     if (!_id) {
@@ -60,14 +98,24 @@ export const editPoem = async (req, res) => {
       });
     }
 
-
     const poemToEdit = await Poem.findById(_id);
 
     if (!poemToEdit) {
-      return res.status(400).json({ error: "Id doesn't match any poem in the database" });
+      return res.status(404).json({ error: "Id doesn't match any poem in the database" });
     }
 
-    poemToEdit.title = title;
+    const isOwner = poemToEdit.authorId
+      ? String(poemToEdit.authorId) === String(req.user._id)
+      : poemToEdit.author === req.user.username;
+
+    if (!isOwner && req.user.is_admin !== 1) {
+      return res.status(403).json({
+        message: "fail",
+        error: "Forbidden: you can only edit your own poems."
+      });
+    }
+
+    poemToEdit.title = String(title).trim();
     poemToEdit.text = text;
     if (categories !== undefined) poemToEdit.categories = categories;
     if (main_category !== undefined) poemToEdit.main_category = main_category;
@@ -78,37 +126,49 @@ export const editPoem = async (req, res) => {
       message: "success",
       data: updatedPoem
     });
-
   } catch (err) {
     return res.status(500).json({ message: "fail", error: err.message });
   }
 };
 
-
-
-export const getCategories = async (req, res) => {
+export const deletePoem = async (req, res) => {
   try {
-    const categories = await Category.find();
-    res.json({ message: 'success', data: categories });
+    if (!req.user) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+
+    const { id } = req.params;
+
+    const poemToDelete = await Poem.findById(id);
+
+    if (!poemToDelete) {
+      return res.status(404).json({ error: "Poem not found!" });
+    }
+
+    const isOwner = poemToDelete.authorId
+      ? String(poemToDelete.authorId) === String(req.user._id)
+      : poemToDelete.author === req.user.username;
+
+    if (!isOwner && req.user.is_admin !== 1) {
+      return res.status(403).json({
+        message: "fail",
+        error: "Forbidden: you can only delete your own poems."
+      });
+    }
+
+    await poemToDelete.deleteOne();
+    return res.status(200).json({ message: "success", data: poemToDelete });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 };
 
-
-export const addToFavourites =  async (req, res) => {
+export const addToFavourites = async (req, res) => {
   try {
-    const token = req.cookies?.token;
-
-    if (!token) {
-      return res.status(401).json({ error: "Unauthorized: No token provided" });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const foundUser = await User.findById(decoded.userId);
+    const foundUser = req.user;
 
     if (!foundUser) {
-      return res.status(404).json({ error: "User not found!" });
+      return res.status(401).json({ error: "Unauthorized" });
     }
 
     const { id } = req.body;
@@ -142,28 +202,141 @@ export const addToFavourites =  async (req, res) => {
   }
 };
 
-
-export const favouritePoems =  async(req, res)=>{
-  try{
-     const token = req.cookies?.token;
-
-    if (!token) {
-      return res.status(401).json({ error: "Unauthorized: No token provided" });
+export const favouritePoems = async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id || req.userId;
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized" });
     }
 
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const foundUser = await User.findById(decoded.userId).populate('isFavourite');
-
-    if (!foundUser) {
-      return res.status(404).json({ error: "User not found!" });
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
     }
 
-    res.status(200).json({
-      success: true,
-      poems: foundUser.isFavourite || []
+    const rawIds = Array.isArray(user.isFavourite)
+      ? user.isFavourite
+      : Array.isArray(user.favourites)
+        ? user.favourites
+        : [];
+
+    const validObjectIds = rawIds
+      .map((id) => String(id))
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 9, 1), 50);
+    const skip = (page - 1) * limit;
+
+    const filter = { _id: { $in: validObjectIds } };
+
+    const [poems, total] = await Promise.all([
+      Poem.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Poem.countDocuments(filter)
+    ]);
+
+    return res.status(200).json({
+      message: "success",
+      data: poems,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasMore: skip + poems.length < total
+      }
     });
-
-  }catch (err){
-    res.status(500).json({error:"Server failure"})
+  } catch (err) {
+    return res.status(500).json({ message: "fail", error: err.message });
   }
-}
+};
+
+export const searchPoems = async (req, res) => {
+  try {
+    const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 9, 1), 50);
+    const skip = (page - 1) * limit;
+
+    if (!rawQuery) {
+      return res.status(200).json({
+        message: "success",
+        data: [],
+        pagination: {
+          page: 1,
+          limit,
+          total: 0,
+          totalPages: 0,
+          hasMore: false
+        }
+      });
+    }
+
+    const safeRegex = new RegExp(escapeRegex(rawQuery), "i");
+    const filter = {
+      $or: [
+        { title: safeRegex },
+        { author: safeRegex },
+        { main_category: safeRegex },
+        { categories: safeRegex },
+        { tags: safeRegex }
+      ]
+    };
+
+    const [poems, total] = await Promise.all([
+      Poem.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Poem.countDocuments(filter)
+    ]);
+
+    return res.status(200).json({
+      message: "success",
+      data: poems,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasMore: skip + poems.length < total
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      message: "fail",
+      error: err.message
+    });
+  }
+};
+
+
+export const getPoemById = async (req, res) => {
+  try {
+    const rawId = String(req.params.id || "").trim();
+
+    if (!mongoose.Types.ObjectId.isValid(rawId)) {
+      return res.status(400).json({
+        message: "fail",
+        error: "Invalid poem ID"
+      });
+    }
+
+    const poem = await Poem.findById(rawId);
+
+    if (!poem) {
+      return res.status(404).json({
+        message: "fail",
+        error: "Poem not found"
+      });
+    }
+
+    return res.status(200).json({
+      message: "success",
+      data: poem
+    });
+  } catch (err) {
+    return res.status(500).json({
+      message: "fail",
+      error: err.message
+    });
+  }
+};

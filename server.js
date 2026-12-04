@@ -6,6 +6,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import userRouter from './routes/userRoutes.js';
 import poemRouter from './routes/poemRoutes.js'
+import categoryRouter from './routes/categoryController.js'
 
 dotenv.config();
 
@@ -24,6 +25,7 @@ app.use(cookieParser());
 
   app.use('/api/', poemRouter);
   app.use('/api/', userRouter)
+  app.use('/api/', categoryRouter);
 
 
 mongoose.connect(process.env.MONGODB_URI)
